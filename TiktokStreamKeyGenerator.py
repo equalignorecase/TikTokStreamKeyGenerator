@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QHeaderView,
     QSizePolicy,
+    QSlider,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -81,7 +82,8 @@ from Libs.fluent_ui import (
     PushButton as QPushButton, TableWidget as QTableWidget, PrimaryPushButton, ScrollArea,
     TitleLabel, CaptionLabel, FluentIcon, ToolButton, Action, CheckableMenu, DropDownPushButton,
     Pivot, RoundMenu, LiveStatusBadge, AccentWindow, AccentDialog as QDialog, AccentMessageBox as QMessageBox,
-    StatTile, configure_fluent_theme, install_font_diagnostics, section, style_controls,
+    StatTile, apply_destructive_button_style, apply_tiktok_primary_style,
+    configure_fluent_theme, install_font_diagnostics, section, style_controls,
 )
 from Libs.gui_tasks import BackgroundTask, Work, foreground, reap_processes, single_shot, wait_for_login_callback
 from Libs.region_context import country_code, session_key, cached_context, remember_context
@@ -122,6 +124,7 @@ from Libs.live_chat import (
     RoomStatsMessage,
     SocialMessage,
 )
+from Libs.chat_tts import GoogleChatTTS, format_chat_tts, format_gift_tts
 from Libs.error_reporting import OperationError, hosted_signer_failure, read_proxy_error
 from Libs.rapidapi_quota import (
     format_quota,
@@ -322,6 +325,17 @@ def _audit_violation_list(violation_list_type, data, records, summaries):
             f"summaries={json.dumps(summaries[:3], ensure_ascii=False)}\n"
         )
         path = os.path.join(_runtime_logs_dir(), "violation_list.log")
+        with open(path, "a", encoding="utf-8", errors="replace") as file:
+            file.write(line)
+    except Exception:
+        pass
+
+
+def _log_tiktok_warning(summary):
+    """Append a TikTok warning to its own log so it survives chat-log clears."""
+    try:
+        line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {' '.join(str(summary).split())}\n"
+        path = os.path.join(_runtime_logs_dir(), "tiktok_warnings.log")
         with open(path, "a", encoding="utf-8", errors="replace") as file:
             file.write(line)
     except Exception:
@@ -3217,7 +3231,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
     audience_safety_loaded = Signal(object)
     audience_safety_failed = Signal(object)
     stream_ended_remotely = Signal(str)
-    new_violation_detected = Signal(str)
+    new_violation_detected = Signal(object)
     device_registered = Signal(str, object)
     device_initialization_finished = Signal(object)
 
@@ -3251,6 +3265,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._chat_displayed_message_ids = OrderedDict()
         self._chat_viewers = OrderedDict()
         self._submitted_appeals = set()
+        self._violation_warning_dialog = None
+        self._violation_warning_pending = []
+        # Violation IDs already surfaced as a warning, kept across stream-state
+        # resets so ending a LIVE cannot re-alert the same warning.
+        self._alerted_violation_ids = OrderedDict()
         self.current_stream_id = ""
         self.stream_priority_region = ""
         self.is_live = False
@@ -3279,6 +3298,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.app_in_focus = True
         self.ui_language = "en"
         self._i18n_bindings = []
+        self.chat_tts = GoogleChatTTS(self, lang="th", volume=80)
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(500)
+        self._autosave_timer.timeout.connect(self._flush_autosave)
         self.anchor_heartbeat_timer = QTimer(self)
         self.anchor_heartbeat_timer.setInterval(5000)
         self.anchor_heartbeat_timer.timeout.connect(self.send_anchor_heartbeat)
@@ -3354,10 +3378,19 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
     def _build_ui(self):
         outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(24, 20, 24, 20)
-        outer_layout.setSpacing(14)
+        outer_layout.setContentsMargins(20, 14, 20, 16)
+        outer_layout.setSpacing(12)
         header = QHBoxLayout()
-        header.addWidget(TitleLabel('TikTok LIVE'))
+        header.setSpacing(10)
+        brand_title = TitleLabel('TikTok LIVE')
+        brand_font = brand_title.font()
+        brand_font.setPointSizeF(15.0)
+        brand_title.setFont(brand_font)
+        header.addWidget(brand_title)
+        self.main_live_status = LiveStatusBadge()
+        header.addWidget(self.main_live_status, 0, Qt.AlignVCenter)
+        self.workspace_navigation = Pivot(self)
+        header.addWidget(self.workspace_navigation)
         header.addStretch(1)
         from qfluentwidgets import IndeterminateProgressRing
         self.activity_spinner = IndeterminateProgressRing(self)
@@ -3365,6 +3398,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.activity_spinner.hide()
         self.activity_spinner.setToolTip('Loading…')
         header.addWidget(self.activity_spinner)
+        self.account_summary = QLabel('No account loaded')
+        self.account_summary.setTextFormat(Qt.PlainText)
+        self.account_summary.setStyleSheet('color: palette(mid); padding: 0 4px;')
+        header.addWidget(self.account_summary)
         self.account_menu_button = DropDownPushButton('Account')
         self.views_menu_button = DropDownPushButton('Views')
         self.settings_button = QPushButton(FluentIcon.SETTING, 'Settings')
@@ -3376,14 +3413,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
         header.addWidget(self.views_menu_button)
         header.addWidget(self.settings_button)
         outer_layout.addLayout(header)
-        navigation_row = QHBoxLayout()
-        self.workspace_navigation = Pivot(self)
-        navigation_row.addWidget(self.workspace_navigation)
-        navigation_row.addStretch(1)
-        self.account_summary = QLabel('No account loaded')
-        self.account_summary.setTextFormat(Qt.PlainText)
-        navigation_row.addWidget(self.account_summary)
-        outer_layout.addLayout(navigation_row)
         self.workspace_stack = QStackedWidget(self)
         outer_layout.addWidget(self.workspace_stack, 1)
         self.live_page = QWidget()
@@ -3411,10 +3440,12 @@ class StreamKeyGeneratorWindow(AccentWindow):
         input_group, input_layout = section("Stream Setup", grid=True)
         input_group.setMinimumWidth(0)
         input_group.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        input_layout.setSpacing(6)
+        input_layout.setHorizontalSpacing(10)
+        input_layout.setVerticalSpacing(10)
         input_layout.setColumnStretch(1, 1)
+        input_layout.setColumnStretch(3, 1)
 
-        # Title
+        # Row 0: Title (full width)
         title_label = QLabel("Title:")
         title_label.setStyleSheet("font-weight: bold;")
         allow_label_shrink(title_label)
@@ -3422,11 +3453,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
         input_layout.addWidget(title_label, 0, 0)
 
         self.title_edit = QLineEdit()
-        self.title_edit.setFixedHeight(36)
+        self.title_edit.setFixedHeight(38)
         allow_horizontal_shrink(self.title_edit)
-        input_layout.addWidget(self.title_edit, 0, 1, 1, 2)
+        input_layout.addWidget(self.title_edit, 0, 1, 1, 3)
 
-        # Topic
+        # Row 1: Topic + Game (2 columns)
         topic_label = QLabel("Topic:")
         topic_label.setStyleSheet("font-weight: bold;")
         allow_label_shrink(topic_label)
@@ -3436,20 +3467,19 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.topic_combo = QComboBox()
         self.topic_combo.addItems([""] + list(TOPICS.values()))
         self.topic_combo.currentTextChanged.connect(self.on_topic_changed)
-        self.topic_combo.setFixedHeight(36)
+        self.topic_combo.setFixedHeight(38)
         allow_horizontal_shrink(self.topic_combo)
-        input_layout.addWidget(self.topic_combo, 1, 1, 1, 2)
+        input_layout.addWidget(self.topic_combo, 1, 1)
 
-        # Game
         self.game_label = QLabel("Game:")
         self.game_label.setStyleSheet("font-weight: bold;")
         allow_label_shrink(self.game_label)
         self._bind_i18n(self.game_label.setText, "label.game")
-        input_layout.addWidget(self.game_label, 2, 0)
+        input_layout.addWidget(self.game_label, 1, 2)
 
         self.game_combo = EditableComboBox()
         self.game_combo.addItems([""] + list(self.games.values()))
-        self.game_combo.setFixedHeight(36)
+        self.game_combo.setFixedHeight(38)
         allow_horizontal_shrink(self.game_combo)
 
         game_completer = QCompleter(list(self.games.values()), self)
@@ -3457,13 +3487,15 @@ class StreamKeyGeneratorWindow(AccentWindow):
         game_completer.setFilterMode(Qt.MatchContains)
         self.game_combo.setCompleter(game_completer)
 
-        input_layout.addWidget(self.game_combo, 2, 1, 1, 2)
+        input_layout.addWidget(self.game_combo, 1, 3)
 
+        # Row 2: Client mode + Region (2 columns)
         mode_row = QHBoxLayout()
+        mode_row.setSpacing(6)
         client_label = QLabel('Client mode:')
         client_label.setStyleSheet('font-weight: bold;')
         self._bind_i18n(client_label.setText, 'label.client_mode')
-        input_layout.addWidget(client_label, 3, 0)
+        input_layout.addWidget(client_label, 2, 0)
         self.device_type_combo = QComboBox()
         self.device_type_combo.addItem('PC (Studio)', 'pc')
         self.device_type_combo.addItem('Android', 'mobile')
@@ -3472,10 +3504,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.device_settings_button = ToolButton(FluentIcon.SETTING)
         self.device_settings_button.setAccessibleName('Device settings')
         self.device_settings_button.setToolTip('Device settings')
-        self.device_settings_button.setFixedSize(36, 36)
+        self.device_settings_button.setFixedSize(38, 38)
         self.device_settings_button.clicked.connect(self.edit_device_settings)
         mode_row.addWidget(self.device_settings_button)
-        input_layout.addLayout(mode_row, 3, 1, 1, 2)
+        input_layout.addLayout(mode_row, 2, 1)
         self.device_setup_status = QLabel('')
         self.device_setup_status.setWordWrap(True)
         self.device_setup_status.setTextFormat(Qt.PlainText)
@@ -3488,29 +3520,29 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.device_setup_details_button.clicked.connect(self.show_device_setup_details)
         self.device_setup_details_button.hide()
 
-        self.mobile_broadcast_options = MobileBroadcastOptions(parent=self, label_reference=client_label)
-        self.mobile_broadcast_options.changed.connect(self.on_mobile_broadcast_changed)
-        input_layout.addWidget(self.mobile_broadcast_options, 4, 0, 1, 3)
-
-        # Region
         region_label = QLabel("Region:")
         region_label.setStyleSheet("font-weight: bold;")
         allow_label_shrink(region_label)
         self._bind_i18n(region_label.setText, "label.region")
-        input_layout.addWidget(region_label, 5, 0)
+        input_layout.addWidget(region_label, 2, 2)
 
         self.region_combo = EditableComboBox()
         self.region_combo.addItems(REGIONS)
         self.region_combo.setPlaceholderText('Auto (detected region)')
         self._bind_i18n(self.region_combo.setPlaceholderText, 'placeholder.region')
         self.region_combo.setToolTip('Leave blank to detect the region for the selected client. Enter a two-letter country code to override it; this does not change your account country or server.')
-        self.region_combo.setFixedHeight(36)
+        self.region_combo.setFixedHeight(38)
         allow_horizontal_shrink(self.region_combo)
-        input_layout.addWidget(self.region_combo, 5, 1, 1, 2)
+        input_layout.addWidget(self.region_combo, 2, 3)
+
+        self.mobile_broadcast_options = MobileBroadcastOptions(parent=self, label_reference=client_label)
+        self.mobile_broadcast_options.changed.connect(self.on_mobile_broadcast_changed)
+        input_layout.addWidget(self.mobile_broadcast_options, 3, 0, 1, 4)
+
         self.stream_options_summary = QLabel('')
         self.stream_options_summary.setWordWrap(True)
-        input_layout.addWidget(self.stream_options_summary, 6, 0, 1, 3)
-        input_layout.setRowStretch(7, 1)
+        input_layout.addWidget(self.stream_options_summary, 4, 0, 1, 4)
+        input_layout.setRowStretch(5, 1)
         self.stream_options_panel, options_layout = section('Stream preferences')
 
         # Options
@@ -3836,15 +3868,16 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.output_layout = output_layout
 
         primary_controls_row = QHBoxLayout()
-        primary_controls_row.setSpacing(8)
-        self.main_live_status = LiveStatusBadge()
-        primary_controls_row.addWidget(self.main_live_status, 0, Qt.AlignVCenter)
+        primary_controls_row.setSpacing(10)
+        self.footer_quota_label = CaptionLabel("RapidAPI: Unknown")
+        self.footer_quota_label.setTextFormat(Qt.PlainText)
+        primary_controls_row.addWidget(self.footer_quota_label, 0, Qt.AlignVCenter)
         primary_controls_row.addStretch(1)
 
         self.login_button = QPushButton("Login")
         self._bind_i18n(self.login_button.setText, "button.login")
         self.login_button.clicked.connect(self.start_login)
-        self.login_button.setFixedHeight(36)
+        self.login_button.setFixedHeight(38)
         allow_button_shrink(self.login_button)
         self.login_button.setParent(self)
         self.login_button.hide()
@@ -3852,38 +3885,44 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.go_live_button = PrimaryPushButton("Go Live")
         self._bind_i18n(self.go_live_button.setText, "button.go_live")
         self.go_live_button.clicked.connect(self.generate_stream)
-        self.go_live_button.setFixedHeight(36)
-        keep_button_visible(self.go_live_button)
+        self.go_live_button.setFixedHeight(40)
+        keep_button_visible(self.go_live_button, minimum_width=130)
+        apply_tiktok_primary_style(self.go_live_button)
         primary_controls_row.addWidget(self.go_live_button)
 
         live_controls_row = QHBoxLayout()
-        live_controls_row.setSpacing(5)
+        live_controls_row.setSpacing(8)
 
         self.pause_live_button = QPushButton("Pause")
         self._bind_i18n(self.pause_live_button.setText, "button.pause")
         self.pause_live_button.setEnabled(False)
         self.pause_live_button.clicked.connect(self.pause_stream)
-        self.pause_live_button.setFixedHeight(36)
+        self.pause_live_button.setFixedHeight(38)
         keep_button_visible(self.pause_live_button)
+        self.pause_live_button.hide()
         live_controls_row.addWidget(self.pause_live_button)
 
         self.resume_live_button = QPushButton("Resume")
         self._bind_i18n(self.resume_live_button.setText, "button.resume")
         self.resume_live_button.setEnabled(False)
         self.resume_live_button.clicked.connect(self.resume_stream)
-        self.resume_live_button.setFixedHeight(36)
+        self.resume_live_button.setFixedHeight(38)
         keep_button_visible(self.resume_live_button)
+        self.resume_live_button.hide()
         live_controls_row.addWidget(self.resume_live_button)
 
         self.end_live_button = QPushButton("End Live")
         self._bind_i18n(self.end_live_button.setText, "button.end_live")
         self.end_live_button.setEnabled(False)
         self.end_live_button.clicked.connect(self.end_stream)
-        self.end_live_button.setFixedHeight(36)
-        keep_button_visible(self.end_live_button)
+        self.end_live_button.setFixedHeight(38)
+        keep_button_visible(self.end_live_button, minimum_width=100)
+        apply_destructive_button_style(self.end_live_button)
+        self.end_live_button.hide()
         live_controls_row.addWidget(self.end_live_button)
 
         primary_controls_row.addLayout(live_controls_row)
+        self.update_rapidapi_quota_display()
 
         self.url_output = QLineEdit()
         self.url_output.setReadOnly(True)
@@ -4171,6 +4210,53 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.chat_output.setAccessibleName('LIVE chat messages and gifts')
         self.chat_output.setMaximumBlockCount(1000)
         chat_content.addWidget(self.chat_output, 1)
+
+        tts_controls_row = QHBoxLayout()
+        tts_controls_row.setSpacing(8)
+        self.chat_tts_checkbox = QCheckBox('Chat TTS')
+        self._bind_i18n(self.chat_tts_checkbox.setText, 'tts.enable')
+        self.chat_tts_checkbox.setChecked(False)
+        self.chat_tts_checkbox.toggled.connect(self.on_chat_tts_toggled)
+        tts_controls_row.addWidget(self.chat_tts_checkbox)
+
+        tts_volume_label = QLabel('Volume')
+        self._bind_i18n(tts_volume_label.setText, 'tts.volume')
+        tts_controls_row.addWidget(tts_volume_label)
+
+        self.chat_tts_volume_slider = QSlider(Qt.Horizontal)
+        self.chat_tts_volume_slider.setRange(0, 100)
+        self.chat_tts_volume_slider.setValue(80)
+        self.chat_tts_volume_slider.setFixedWidth(90)
+        self.chat_tts_volume_slider.valueChanged.connect(self.on_chat_tts_volume_changed)
+        tts_controls_row.addWidget(self.chat_tts_volume_slider)
+
+        self.chat_tts_volume_value = CaptionLabel('80%')
+        self.chat_tts_volume_value.setFixedWidth(36)
+        tts_controls_row.addWidget(self.chat_tts_volume_value)
+        tts_controls_row.addStretch(1)
+
+        self.chat_tts_stop_button = QPushButton('Stop')
+        self._bind_i18n(self.chat_tts_stop_button.setText, 'tts.stop')
+        self.chat_tts_stop_button.clicked.connect(self.stop_chat_tts)
+        tts_controls_row.addWidget(self.chat_tts_stop_button)
+        chat_content.addLayout(tts_controls_row)
+
+        tts_test_row = QHBoxLayout()
+        tts_test_row.setSpacing(8)
+        self.chat_tts_test_input = QLineEdit()
+        self.chat_tts_test_input.setPlaceholderText('Type text to test TTS…')
+        self._bind_i18n(self.chat_tts_test_input.setPlaceholderText, 'tts.test_placeholder')
+        self.chat_tts_test_input.returnPressed.connect(self.test_chat_tts)
+        allow_horizontal_shrink(self.chat_tts_test_input)
+        tts_test_row.addWidget(self.chat_tts_test_input, 1)
+
+        self.chat_tts_test_button = QPushButton('Test')
+        self._bind_i18n(self.chat_tts_test_button.setText, 'tts.test_button')
+        self.chat_tts_test_button.clicked.connect(self.test_chat_tts)
+        keep_button_visible(self.chat_tts_test_button)
+        tts_test_row.addWidget(self.chat_tts_test_button)
+        chat_content.addLayout(tts_test_row)
+
         self.live_chat_slot_layout.addWidget(self.chat_group, 1)
         self.workspace_pages['chat'] = chat_page
         for key, card in (('stats', stats_group), ('audience', audience_summary_group), ('safety', safety_group)):
@@ -4199,6 +4285,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._build_workspace_menus()
         self.account_username.textChanged.connect(self.update_account_summary)
         self.account_status.textChanged.connect(self.update_account_summary)
+        self.title_edit.textChanged.connect(self.schedule_autosave)
+        self.topic_combo.currentTextChanged.connect(self.schedule_autosave)
+        self.game_combo.currentTextChanged.connect(self.schedule_autosave)
+        self.region_combo.currentTextChanged.connect(self.schedule_autosave)
+        self.thumbnail_edit.textChanged.connect(self.schedule_autosave)
         style_controls(self)
         self.on_topic_changed(self.topic_combo.currentText())
 
@@ -4319,6 +4410,18 @@ class StreamKeyGeneratorWindow(AccentWindow):
             setter(tr(key, normalized))
         if hasattr(self, 'update_account_summary'):
             self.update_account_summary()
+
+    def schedule_autosave(self, *_):
+        if getattr(self, '_workspace_restoring', False) or getattr(self, '_closing', False):
+            return
+        timer = getattr(self, '_autosave_timer', None)
+        if timer is not None:
+            timer.start()
+
+    def _flush_autosave(self):
+        if getattr(self, '_workspace_restoring', False):
+            return
+        self.save_config(show_message=False)
 
     def _save_workspace_settings(self):
         typed_path = _normalize_configured_path(self.cookies_path_edit.text().strip() or DEFAULT_COOKIES_PATH)
@@ -5003,6 +5106,28 @@ class StreamKeyGeneratorWindow(AccentWindow):
             or ""
         )
 
+    def _violation_record_summary(self, record):
+        if not isinstance(record, dict):
+            return ""
+        punish = record.get("punish_info") or {}
+        live = record.get("live_info") or {}
+        title = punish.get("punish_title") or punish.get("perception_code") or punish.get("violation_type")
+        reason = (punish.get("punish_reason") or punish.get("moderation_info")
+                  or punish.get("perception_code") or "")
+        parts = [str(title or "Violation")]
+        if reason:
+            parts.append(str(reason))
+        if live.get("title"):
+            parts.append(f"Room: {live['title']}")
+        end_time = self._format_violation_epoch(
+            punish.get("punish_real_end_time")
+            or punish.get("punish_expected_end_time")
+            or punish.get("punish_end_time")
+        )
+        if end_time:
+            parts.append(f"Until: {end_time}")
+        return " | ".join(parts)
+
     def _style_active_violation_row(self, row):
         highlight = QBrush(QColor(80, 64, 24))
         text = QBrush(QColor(255, 230, 180))
@@ -5239,14 +5364,27 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.ban_status_output.setText(self._format_ban_status(safety))
 
         active_summaries = safety.get("active_violation_summaries") or []
+        active_records = safety.get("active_violation_records") or []
         active_ids = set(safety.get("active_violation_ids") or [])
-        new_ids = active_ids - self.active_violation_ids
+        new_ids = active_ids - set(self._alerted_violation_ids)
         active_count = safety.get("active_violation_count", 0) or 0
         if new_ids:
-            first_summary = active_summaries[0] if active_summaries else "A new LIVE violation was detected."
-            self.new_violation_detected.emit(first_summary)
+            new_summaries = [
+                self._violation_record_summary(record)
+                for record in active_records
+                if str(self._violation_record_id(record)) in new_ids
+            ]
+            if not new_summaries:
+                new_summaries = [str(item) for item in active_summaries[:1]]
+            if not new_summaries:
+                new_summaries = ["A new LIVE violation was detected."]
+            self.new_violation_detected.emit(new_summaries)
         elif active_count > 0 and self.last_active_violation_count == 0:
             self.flash_taskbar()
+        for violation_id in active_ids:
+            self._alerted_violation_ids[violation_id] = None
+        while len(self._alerted_violation_ids) > 500:
+            self._alerted_violation_ids.popitem(last=False)
         self.active_violation_ids = active_ids
         self.last_active_violation_count = active_count
         self.violation_status_output.setText(status_text)
@@ -5297,8 +5435,74 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
     def handle_new_violation_detected(self, summary):
         self.flash_taskbar()
-        if summary:
-            print(f"New active LIVE violation detected: {summary}")
+        items = summary if isinstance(summary, (list, tuple)) else [summary]
+        summaries = []
+        for item in items:
+            text = " ".join(str(item or "").split())
+            if text:
+                summaries.append(text)
+        if not summaries:
+            summaries = ["A new LIVE violation was detected."]
+        for text in summaries:
+            print(f"New active LIVE violation detected: {text}")
+            _log_tiktok_warning(text)
+        self._append_violation_to_chat_log(summaries)
+        self._show_violation_warning_popup(summaries)
+
+    def _append_violation_to_chat_log(self, summaries):
+        lang = getattr(self, "ui_language", "en")
+        color = "#f59e0b" if isDarkTheme() else "#b45309"
+        stamp = datetime.now().strftime("%H:%M:%S")
+        prefix = tr("chat.tiktok_warning", lang)
+        for summary in summaries:
+            self._append_chat_log_line(f"[{stamp}] \u26a0\ufe0f {prefix} {summary}", color)
+
+    def _append_chat_log_line(self, line, color_hex=None):
+        """Append one line to the visible chat log without breaking autoscroll."""
+        output = getattr(self, "chat_output", None)
+        if output is None:
+            return
+        scroll = output.verticalScrollBar()
+        at_bottom = scroll.value() >= scroll.maximum() - 2
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color_hex) if color_hex else output.palette().text())
+        cursor = output.textCursor()
+        cursor.movePosition(QTextCursor.End)
+        if output.document().characterCount() > 1 or output.toPlainText():
+            cursor.insertText("\n", fmt)
+        cursor.insertText(line, fmt)
+        if at_bottom:
+            scroll.setValue(scroll.maximum())
+
+    def _show_violation_warning_popup(self, summaries):
+        lang = getattr(self, "ui_language", "en")
+        pending = list(getattr(self, "_violation_warning_pending", []))
+        for summary in summaries:
+            if summary not in pending:
+                pending.append(summary)
+        self._violation_warning_pending = pending
+        dialog = getattr(self, "_violation_warning_dialog", None)
+        if dialog is None:
+            dialog = QMessageBox(self)
+            dialog.setIcon(QMessageBox.Warning)
+            dialog.setModal(False)
+            dialog.finished.connect(lambda _=0: self._release_violation_warning_popup())
+            close_button = dialog.addButton(tr("button.close", lang), QMessageBox.RejectRole)
+            close_button.clicked.connect(dialog.close)
+            self._violation_warning_dialog = dialog
+        dialog.setWindowTitle(tr("warning.tiktok_title", lang))
+        dialog.setText(tr("warning.tiktok_body", lang))
+        dialog.setInformativeText("\n".join(f"\u2022 {summary}" for summary in pending))
+        if not dialog.isVisible():
+            dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _release_violation_warning_popup(self):
+        dialog, self._violation_warning_dialog = getattr(self, "_violation_warning_dialog", None), None
+        self._violation_warning_pending = []
+        if dialog is not None:
+            dialog.deleteLater()
 
     def refresh_device_identifier_fields(self):
         # Device/Install IDs are no longer displayed in the UI; kept as a
@@ -5334,13 +5538,19 @@ class StreamKeyGeneratorWindow(AccentWindow):
         if self._closing:
             return
         selected = self.get_selected_game_id() or str(self._config_extra.get('game_tag_id') or '')
+        saved_game_name = str(self._config_extra.get('game_tag_name') or '').strip()
         self.games = games
         self._game_tags_loading = False
         self.game_combo.setEnabled(True)
+        self.game_combo.blockSignals(True)
         self.game_combo.clear()
         self.game_combo.addItems([''] + list(games.values()))
         if selected in games:
             self.game_combo.setCurrentText(games[selected])
+        elif saved_game_name:
+            matched = next((name for name in games.values() if name.lower() == saved_game_name.lower()), '')
+            self.game_combo.setCurrentText(matched or saved_game_name)
+        self.game_combo.blockSignals(False)
         self.game_combo.setPlaceholderText('Select a game' if games else 'Games unavailable; reopen the app to retry')
         completer = QCompleter(list(games.values()), self)
         completer.setCaseSensitivity(Qt.CaseInsensitive)
@@ -6160,9 +6370,15 @@ class StreamKeyGeneratorWindow(AccentWindow):
         can_start = has_cookies and self.has_device_identifiers() and not self.is_live
 
         self.go_live_button.setEnabled(can_start)
-        self.pause_live_button.setEnabled(self.device_type == "pc" and has_cookies and self.is_live and not self.is_paused)
-        self.resume_live_button.setEnabled(self.device_type == "pc" and has_cookies and self.is_live and self.is_paused)
+        self.go_live_button.setVisible(not self.is_live)
+        can_pause = self.device_type == "pc" and has_cookies and self.is_live and not self.is_paused
+        can_resume = self.device_type == "pc" and has_cookies and self.is_live and self.is_paused
+        self.pause_live_button.setEnabled(can_pause)
+        self.pause_live_button.setVisible(self.is_live and not self.is_paused and self.device_type == "pc")
+        self.resume_live_button.setEnabled(can_resume)
+        self.resume_live_button.setVisible(self.is_live and self.is_paused and self.device_type == "pc")
         self.end_live_button.setEnabled(has_cookies and self.is_live)
+        self.end_live_button.setVisible(self.is_live)
         self.main_live_status.set_state('paused' if self.is_paused else
                                         'live' if self.is_live else 'offline')
         self.refresh_stats_button.setEnabled(has_cookies and bool(self.current_room_id))
@@ -6323,12 +6539,39 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.chat_output.clear()
         self._chat_viewers.clear()
 
+    def on_chat_tts_toggled(self, checked):
+        if not checked and hasattr(self, 'chat_tts'):
+            self.chat_tts.stop()
+        if not getattr(self, '_workspace_restoring', False):
+            self.save_config(show_message=False)
+
+    def on_chat_tts_volume_changed(self, value):
+        volume = max(0, min(100, int(value)))
+        if hasattr(self, 'chat_tts'):
+            self.chat_tts.set_volume(volume)
+        if hasattr(self, 'chat_tts_volume_value'):
+            self.chat_tts_volume_value.setText(f'{volume}%')
+
+    def stop_chat_tts(self):
+        if hasattr(self, 'chat_tts'):
+            self.chat_tts.stop()
+
+    def test_chat_tts(self):
+        if not hasattr(self, 'chat_tts'):
+            return
+        text = self.chat_tts_test_input.text().strip() if hasattr(self, 'chat_tts_test_input') else ''
+        if not text:
+            text = tr('tts.default_sample', getattr(self, 'ui_language', 'en'))
+        self.chat_tts.enqueue(text, lang='th', priority=True)
+
     def stop_chat(self):
         self._chat_generation += 1
         client, self.chat_client = self.chat_client, None
         self._chat_identity = None
         if client is not None:
             client.stop()
+        if hasattr(self, 'chat_tts'):
+            self.chat_tts.stop()
 
     def sync_chat(self, force=False):
         if not self.is_live or not self.current_room_id:
@@ -6419,6 +6662,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
                         self._chat_displayed_gifts.popitem(last=False)
                 entries.append((f'[{stamp}] 🎁 {clean_name} {" ".join(message.text.split())}', None))
                 has_comment_or_gift = True
+                if getattr(self, 'chat_tts_checkbox', None) is not None and self.chat_tts_checkbox.isChecked():
+                    spoken = format_gift_tts(clean_name, message.gift_name or f'Gift {message.gift_id}', message.quantity)
+                    if spoken:
+                        self.chat_tts.enqueue(spoken, lang='th')
             elif isinstance(message, MemberMessage):
                 entries.append((f'[{stamp}] 👋 {clean_name} {tr("chat.joined", lang)}', join_color))
             elif isinstance(message, SocialMessage):
@@ -6433,6 +6680,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
             else:
                 entries.append((f'[{stamp}] {clean_name}: {" ".join(message.text.split())}', chat_color))
                 has_comment_or_gift = True
+                if getattr(self, 'chat_tts_checkbox', None) is not None and self.chat_tts_checkbox.isChecked():
+                    spoken = format_chat_tts(clean_name, message.text)
+                    if spoken:
+                        self.chat_tts.enqueue(spoken, lang='th')
             if message.message_id:
                 self._chat_displayed_message_ids[message.message_id] = None
                 if len(self._chat_displayed_message_ids) > 2000:
@@ -6703,11 +6954,18 @@ class StreamKeyGeneratorWindow(AccentWindow):
         game_id = self.get_selected_game_id() if self.topic_combo.currentText() == "Gaming" else ""
         topic_id = self.get_selected_topic_id()
 
+        game_name = (
+            str(self._config_extra.get("game_tag_name") or "").strip()
+            if getattr(self, "_game_tags_loading", False)
+            else self.game_combo.currentText().strip()
+        )
         data = {
             "title": self.title_edit.text(),
             "game_tag_id": game_id,
+            "game_tag_name": game_name,
             "hashtag_id": topic_id,
             "priority_region": self.region_combo.currentText(),
+            "thumbnail_path": self.thumbnail_edit.text().strip() if hasattr(self, "thumbnail_edit") else "",
             "generate_replay": self.replay_checkbox.isChecked(),
             "close_room_when_close_stream": self.close_room_checkbox.isChecked(),
             "age_restricted": self.age_restricted_checkbox.isChecked(),
@@ -6721,6 +6979,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
             "suppress_donation_reminder": self.suppress_donation_reminder,
             "dual_layout_supported": self.dual_layout_supported,
             "chat_notification_sound": self.chat_sound_checkbox.isChecked(),
+            "chat_tts_enabled": self.chat_tts_checkbox.isChecked() if hasattr(self, "chat_tts_checkbox") else False,
+            "chat_tts_volume": self.chat_tts_volume_slider.value() if hasattr(self, "chat_tts_volume_slider") else 80,
             "ui_language": self.ui_language,
             "ui": {
                 **(self._config_extra.get('ui', {}) if isinstance(self._config_extra.get('ui'), dict) else {}),
@@ -6816,10 +7076,12 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.on_topic_changed(self.topic_combo.currentText())
 
         if self.topic_combo.currentText() == "Gaming":
-            game_name = self.games.get(data.get("game_tag_id", ""), "")
+            game_name = self.games.get(data.get("game_tag_id", ""), "") or str(data.get("game_tag_name") or "").strip()
             self.game_combo.setCurrentText(game_name)
 
         self.region_combo.setCurrentText(data.get("priority_region", ""))
+        if hasattr(self, "thumbnail_edit"):
+            self.thumbnail_edit.setText(str(data.get("thumbnail_path") or "").strip())
         self.replay_checkbox.setChecked(data.get("generate_replay", True))
         self.close_room_checkbox.setChecked(data.get("close_room_when_close_stream", False))
         self.age_restricted_checkbox.setChecked(data.get("age_restricted", False))
@@ -6836,6 +7098,16 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.review_flagged_checkbox.setChecked(live_settings.review_flagged)
         self._sync_comment_preferences()
         self.chat_sound_checkbox.setChecked(data.get('chat_notification_sound') is True)
+        if hasattr(self, 'chat_tts_checkbox'):
+            self.chat_tts_checkbox.blockSignals(True)
+            self.chat_tts_checkbox.setChecked(data.get('chat_tts_enabled') is True)
+            self.chat_tts_checkbox.blockSignals(False)
+        if hasattr(self, 'chat_tts_volume_slider'):
+            try:
+                saved_vol = max(0, min(100, int(data.get('chat_tts_volume', 80))))
+            except (TypeError, ValueError):
+                saved_vol = 80
+            self.chat_tts_volume_slider.setValue(saved_vol)
         self.apply_ui_language(data.get('ui_language', 'en'))
         self.load_workspace_preferences(data.get('ui', {}))
 
@@ -7010,7 +7282,14 @@ class StreamKeyGeneratorWindow(AccentWindow):
         else:
             bar.setRange(0, 1)
             bar.setValue(0)
-        bar.setFormat(format_quota(snapshot))
+        formatted_quota = format_quota(snapshot)
+        bar.setFormat(formatted_quota)
+        footer_label = getattr(self, "footer_quota_label", None)
+        if footer_label is not None:
+            footer_label.setText(f"RapidAPI Quota: {formatted_quota}")
+            footer_label.setStyleSheet(
+                "color: #ef4444; font-weight: 600;" if low_quota else "color: palette(mid);"
+            )
 
         # Full stylesheet both ways: a chunk-only override would lose the
         # groove/border and render as a hairline again.
@@ -7452,7 +7731,12 @@ class StreamKeyGeneratorWindow(AccentWindow):
             event.ignore()
             return
         self._closing = True
+        if getattr(self, '_autosave_timer', None) is not None and self._autosave_timer.isActive():
+            self._autosave_timer.stop()
+            self.save_config(show_message=False)
         self.stop_chat()
+        if hasattr(self, 'chat_tts'):
+            self.chat_tts.close()
         self.invalidate_account_refresh()
         if self.settings_dialog.isVisible():
             self.settings_dialog.reject()

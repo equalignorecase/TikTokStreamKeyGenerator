@@ -40,19 +40,23 @@ def validate_version(value):
     return value
 
 
-def nuitka_command(version, build_type, system=None):
+def nuitka_command(version, build_type, system=None, *, use_clang=True, output_dir='build'):
     system = system or platform.system()
+    out_str = str(output_dir)
     args = [sys.executable, '-m', 'nuitka', '--assume-yes-for-downloads',
-            '--standalone', '--enable-plugin=pyside6', '--show-progress',
-            '--jobs=2', '--output-dir=build', '--report=build/compilation-report.xml',
+            '--standalone', '--enable-plugin=pyside6', '--include-qt-plugins=multimedia', '--show-progress',
+            '--jobs=2', f'--output-dir={out_str}', f'--report={out_str}/compilation-report.xml',
             '--include-package=Libs', '--include-package=qfluentwidgets',
             '--include-package=websockets', '--include-package-data=qfluentwidgets',
             '--include-package-data=certifi', '--include-package-data=tzdata',
             '--nofollow-import-to=DevTools,tests,pytest',
+            '--nofollow-import-to=scipy,matplotlib,pandas,IPython,tkinter,torch,cv2',
             '--include-data-files=assets/app-icon.ico=assets/app-icon.ico',
             '--include-data-files=assets/app-icon.png=assets/app-icon.png']
     if system == 'Windows':
-        args += ['--clang', '--windows-icon-from-ico=assets/app-icon.ico',
+        if use_clang:
+            args.append('--clang')
+        args += ['--windows-icon-from-ico=assets/app-icon.ico',
                  '--company-name=equalignorecase', '--product-name=TikTok Stream Key Generator',
                  f'--file-version={version}', f'--product-version={version}',
                  '--file-description=TikTok Stream Key Generator']
@@ -65,12 +69,15 @@ def nuitka_command(version, build_type, system=None):
     return args
 
 
-def bundle_path():
-    return ROOT / 'build' / (APP + ('.app' if sys.platform == 'darwin' else '.dist'))
+def bundle_path(output_dir='build'):
+    base = Path(output_dir)
+    if not base.is_absolute():
+        base = ROOT / base
+    return base / (APP + ('.app' if sys.platform == 'darwin' else '.dist'))
 
 
-def executable_path():
-    bundle = bundle_path()
+def executable_path(output_dir='build'):
+    bundle = bundle_path(output_dir)
     if sys.platform == 'darwin':
         return bundle / 'Contents' / 'MacOS' / APP
     return bundle / (APP + ('.exe' if sys.platform == 'win32' else '.bin'))
@@ -149,24 +156,28 @@ def main():
     parser.add_argument('--build-type', choices=('Release', 'Debug'), default='Release')
     parser.add_argument('--package-only', action='store_true')
     parser.add_argument('--signing', choices=('unsigned', 'test-signing', 'release-signing'), default='unsigned')
+    parser.add_argument('--no-clang', action='store_true', help='Use MSVC instead of clang-cl on Windows')
+    parser.add_argument('--output-dir', default='build', help='Directory for Nuitka build and dist output')
     args = parser.parse_args()
     os.chdir(ROOT)
     if args.package_only:
         package(args.version, args.build_type, args.signing)
         return
     (ROOT / '_version.py').write_text(f'__version__ = "{args.version}"\n', encoding='utf-8')
-    subprocess.run(nuitka_command(args.version, args.build_type), check=True)
-    if not executable_path().is_file():
+    subprocess.run(nuitka_command(args.version, args.build_type, use_clang=not args.no_clang, output_dir=args.output_dir), check=True)
+    if not executable_path(args.output_dir).is_file():
         raise RuntimeError('Nuitka did not produce the expected executable')
-    add_ffmpeg(bundle_path())
-    report = ROOT / 'build' / 'smoke-test.log'
+    add_ffmpeg(bundle_path(args.output_dir))
+    report = Path(args.output_dir) / 'smoke-test.log'
+    if not report.is_absolute():
+        report = ROOT / report
     env = dict(os.environ, QT_QPA_PLATFORM='offscreen', TIKTOK_SIGNER_MODE='api',
                TIKTOK_SMOKE_REPORT=str(report))
     # A Windows GUI executable has no sys.stderr during interpreter startup.
     # The entrypoint enables faulthandler against this report file instead.
     env.pop('PYTHONFAULTHANDLER', None)
     try:
-        subprocess.run([str(executable_path()), '--smoke-test'], check=True, timeout=60, env=env)
+        subprocess.run([str(executable_path(args.output_dir)), '--smoke-test'], check=True, timeout=60, env=env)
     finally:
         if report.is_file():
             print(report.read_text(encoding='utf-8', errors='replace'), flush=True)

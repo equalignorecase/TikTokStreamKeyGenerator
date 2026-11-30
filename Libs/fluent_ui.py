@@ -259,10 +259,61 @@ class MinimalCard(CardWidget):
             "border-radius: 12px; }"
         )
         dark_css = (
-            "MinimalCard { background-color: #161a22; border: 1px solid #252b38; "
+            "MinimalCard { background-color: #151821; border: 1px solid #232836; "
             "border-radius: 12px; }"
         )
         setCustomStyleSheet(self, light_css, dark_css)
+
+
+def apply_tiktok_primary_style(button):
+    """Style the primary Go Live CTA with crisp TikTok Rose/Crimson contrast."""
+    css = (
+        "PrimaryPushButton, QPushButton {"
+        " background-color: #fe2c55; color: #ffffff; border: 1px solid #fe2c55;"
+        " border-radius: 8px; font-weight: 600; padding: 0 18px;"
+        "}"
+        "PrimaryPushButton:hover, QPushButton:hover {"
+        " background-color: #e0244a; border-color: #e0244a; color: #ffffff;"
+        "}"
+        "PrimaryPushButton:pressed, QPushButton:pressed {"
+        " background-color: #c81e42; border-color: #c81e42; color: #ffffff;"
+        "}"
+        "PrimaryPushButton:disabled, QPushButton:disabled {"
+        " background-color: rgba(254, 44, 85, 0.35); border-color: transparent;"
+        " color: rgba(255, 255, 255, 0.6);"
+        "}"
+    )
+    setCustomStyleSheet(button, css, css)
+
+
+def apply_destructive_button_style(button):
+    """Style destructive live controls (End Live) with subtle high-contrast red."""
+    light_css = (
+        "PushButton, QPushButton {"
+        " background-color: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5;"
+        " border-radius: 8px; font-weight: 600; padding: 0 14px;"
+        "}"
+        "PushButton:hover, QPushButton:hover {"
+        " background-color: #fee2e2; border-color: #ef4444; color: #991b1b;"
+        "}"
+        "PushButton:pressed, QPushButton:pressed {"
+        " background-color: #fecaca; border-color: #dc2626;"
+        "}"
+    )
+    dark_css = (
+        "PushButton, QPushButton {"
+        " background-color: rgba(220, 38, 38, 0.14); color: #fca5a5;"
+        " border: 1px solid rgba(239, 68, 68, 0.45); border-radius: 8px;"
+        " font-weight: 600; padding: 0 14px;"
+        "}"
+        "PushButton:hover, QPushButton:hover {"
+        " background-color: rgba(220, 38, 38, 0.26); border-color: #ef4444; color: #ffffff;"
+        "}"
+        "PushButton:pressed, QPushButton:pressed {"
+        " background-color: rgba(220, 38, 38, 0.38); border-color: #dc2626; color: #ffffff;"
+        "}"
+    )
+    setCustomStyleSheet(button, light_css, dark_css)
 
 
 class StatTile(QWidget):
@@ -331,8 +382,8 @@ def section(title, *, grid=False):
 
 def _surface_colors(dark):
     if dark:
-        return QColor('#0f1115'), QColor('#141820')
-    return QColor('#f6f7f9'), QColor('#ffffff')
+        return QColor('#0d0f14'), QColor('#12151e')
+    return QColor('#f7f8fa'), QColor('#ffffff')
 
 
 class _AccentSurface:

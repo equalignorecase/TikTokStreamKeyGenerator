@@ -100,6 +100,23 @@ TRANSLATIONS = {
     "chat.followed": {"en": "followed", "th": "ติดตามแล้ว"},
     "chat.shared": {"en": "shared the LIVE", "th": "แชร์ไลฟ์"},
     "chat.liked": {"en": "liked ×{count}", "th": "กดถูกใจ ×{count}"},
+
+    # TikTok LIVE warnings
+    "chat.tiktok_warning": {"en": "TikTok warning:", "th": "คำเตือนจาก TikTok:"},
+    "warning.tiktok_title": {"en": "TikTok warning", "th": "คำเตือนจาก TikTok"},
+    "warning.tiktok_body": {
+        "en": "TikTok reported a new warning for your LIVE. Review the details below.",
+        "th": "TikTok แจ้งเตือนใหม่สำหรับไลฟ์ของคุณ ตรวจสอบรายละเอียดด้านล่าง",
+    },
+    "button.close": {"en": "Close", "th": "ปิด"},
+
+    # Chat TTS controls
+    "tts.enable": {"en": "Chat TTS", "th": "อ่านแชท (TTS)"},
+    "tts.volume": {"en": "Volume", "th": "เสียง"},
+    "tts.stop": {"en": "Stop", "th": "หยุด"},
+    "tts.test_placeholder": {"en": "Type text to test TTS…", "th": "พิมพ์ข้อความทดสอบเสียง TTS…"},
+    "tts.test_button": {"en": "Test", "th": "ทดสอบ"},
+    "tts.default_sample": {"en": "ทดสอบระบบอ่านแชทภาษาไทยครับ", "th": "ทดสอบระบบอ่านแชทภาษาไทยครับ"},
 }
 
 

@@ -124,7 +124,7 @@ from Libs.live_chat import (
     RoomStatsMessage,
     SocialMessage,
 )
-from Libs.chat_tts import GoogleChatTTS, format_chat_tts, format_gift_tts
+from Libs.chat_tts import GoogleChatTTS, format_chat_tts, format_gift_tts, format_social_tts
 from Libs.error_reporting import OperationError, hosted_signer_failure, read_proxy_error
 from Libs.rapidapi_quota import (
     format_quota,
@@ -3400,7 +3400,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         header.addWidget(self.activity_spinner)
         self.account_summary = QLabel('No account loaded')
         self.account_summary.setTextFormat(Qt.PlainText)
-        self.account_summary.setStyleSheet('color: palette(mid); padding: 0 4px;')
+        self.account_summary.setStyleSheet('color: #9aa3b2; padding: 0 4px;')
         header.addWidget(self.account_summary)
         self.account_menu_button = DropDownPushButton('Account')
         self.views_menu_button = DropDownPushButton('Views')
@@ -3869,9 +3869,20 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
         primary_controls_row = QHBoxLayout()
         primary_controls_row.setSpacing(10)
-        self.footer_quota_label = CaptionLabel("RapidAPI: Unknown")
-        self.footer_quota_label.setTextFormat(Qt.PlainText)
-        primary_controls_row.addWidget(self.footer_quota_label, 0, Qt.AlignVCenter)
+        footer_quota_title = QLabel("RapidAPI Quota")
+        footer_quota_title.setStyleSheet("font-weight: 600;")
+        self._bind_i18n(footer_quota_title.setText, "label.rapidapi_quota")
+        primary_controls_row.addWidget(footer_quota_title, 0, Qt.AlignVCenter)
+
+        self.footer_quota_bar = QProgressBar()
+        self.footer_quota_bar.setTextVisible(True)
+        self.footer_quota_bar.setFixedHeight(26)
+        self.footer_quota_bar.setMinimumWidth(280)
+        self.footer_quota_bar.setMaximumWidth(420)
+        self.footer_quota_bar.setRange(0, 1)
+        self.footer_quota_bar.setValue(0)
+        self.footer_quota_bar.setFormat("Unknown")
+        primary_controls_row.addWidget(self.footer_quota_bar, 0, Qt.AlignVCenter)
         primary_controls_row.addStretch(1)
 
         self.login_button = QPushButton("Login")
@@ -6673,6 +6684,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
                     entries.append((f'[{stamp}] 🔁 {clean_name} {tr("chat.shared", lang)}', None))
                 else:
                     entries.append((f'[{stamp}] ➕ {clean_name} {tr("chat.followed", lang)}', None))
+                if getattr(self, 'chat_tts_checkbox', None) is not None and self.chat_tts_checkbox.isChecked():
+                    spoken = format_social_tts(clean_name, message.action)
+                    if spoken:
+                        self.chat_tts.enqueue(spoken, lang='th')
             elif isinstance(message, LikeMessage):
                 if message.total > 0 and hasattr(self, 'like_count_output'):
                     self.like_count_output.setText(f'{message.total:,}')
@@ -7284,29 +7299,29 @@ class StreamKeyGeneratorWindow(AccentWindow):
             bar.setValue(0)
         formatted_quota = format_quota(snapshot)
         bar.setFormat(formatted_quota)
-        footer_label = getattr(self, "footer_quota_label", None)
-        if footer_label is not None:
-            footer_label.setText(f"RapidAPI Quota: {formatted_quota}")
-            footer_label.setStyleSheet(
-                "color: #ef4444; font-weight: 600;" if low_quota else "color: palette(mid);"
-            )
 
+        dark = isDarkTheme()
         # Full stylesheet both ways: a chunk-only override would lose the
         # groove/border and render as a hairline again.
-        chunk_color = "#d9534f" if low_quota else "palette(highlight)"
-        bar.setStyleSheet(
+        chunk_color = "#ef4444" if low_quota else ("#3b82f6" if dark else "#2563eb")
+        track_bg = "#1b202c" if dark else "#eef2f6"
+        track_border = "#2c3446" if dark else "#cbd5e1"
+        text_color = "#f8fafc" if dark else "#0f172a"
+        bar_css = (
             "QProgressBar {"
-            " border: 1px solid palette(mid);"
-            " border-radius: 4px;"
-            " background: palette(window);"
+            f" border: 1px solid {track_border};"
+            " border-radius: 7px;"
+            f" background: {track_bg};"
             " text-align: center;"
-            " color: palette(text);"
+            f" color: {text_color};"
+            " font-weight: 600;"
             "}"
             "QProgressBar::chunk {"
-            " border-radius: 3px;"
+            " border-radius: 6px;"
             f" background: {chunk_color};"
             "}"
         )
+        bar.setStyleSheet(bar_css)
 
         tooltip_parts = [
             part
@@ -7316,7 +7331,23 @@ class StreamKeyGeneratorWindow(AccentWindow):
             )
             if part
         ]
-        bar.setToolTip("\n".join(tooltip_parts) or "No RapidAPI usage recorded yet.")
+        tooltip_text = "\n".join(tooltip_parts) or "No RapidAPI usage recorded yet."
+        bar.setToolTip(tooltip_text)
+
+        footer_bar = getattr(self, "footer_quota_bar", None)
+        if footer_bar is not None:
+            if limit and remaining is not None:
+                footer_bar.setRange(0, limit)
+                footer_bar.setValue(remaining)
+            elif remaining is not None:
+                footer_bar.setRange(0, 1)
+                footer_bar.setValue(1 if remaining > 0 else 0)
+            else:
+                footer_bar.setRange(0, 1)
+                footer_bar.setValue(0)
+            footer_bar.setFormat(formatted_quota)
+            footer_bar.setStyleSheet(bar_css)
+            footer_bar.setToolTip(tooltip_text)
 
     def confirm_low_rapidapi_quota(self) -> bool:
         """Warn before Go Live when the persisted RapidAPI quota is low or exhausted."""

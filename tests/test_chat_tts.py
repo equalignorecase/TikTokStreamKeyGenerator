@@ -13,9 +13,10 @@ from Libs.chat_tts import (
     build_tts_url,
     format_chat_tts,
     format_gift_tts,
+    format_social_tts,
     split_tts_text,
 )
-from Libs.live_chat import ChatMessage, GiftMessage, LikeMessage, MemberMessage
+from Libs.live_chat import ChatMessage, GiftMessage, LikeMessage, MemberMessage, SocialMessage
 import TiktokStreamKeyGenerator as app_module
 
 
@@ -35,6 +36,8 @@ class ChatTTSTests(unittest.TestCase):
         self.assertEqual(format_chat_tts("สมชาย", "สวัสดี"), "สมชาย พูดว่า สวัสดี")
         self.assertEqual(format_gift_tts("สมชาย", "Rose", 5), "สมชาย ส่ง Rose 5 ชิ้น")
         self.assertEqual(format_gift_tts("สมชาย", "Rose", 0), "สมชาย ส่ง Rose")
+        self.assertEqual(format_social_tts("สมชาย", 1), "สมชาย กดติดตามคุณแล้ว")
+        self.assertEqual(format_social_tts("สมชาย", 3), "สมชาย ได้แชร์ LIVE")
 
     def test_split_tts_text_chunks_long_input(self):
         long_text = " ".join(["สวัสดีครับ"] * 40)
@@ -87,16 +90,20 @@ class ChatTTSTests(unittest.TestCase):
                         window.on_chat_messages((window._chat_generation, [chat_msg]))
                         mock_enqueue.assert_not_called()
 
-                        # Auto-TTS on -> enqueues chat and completed gift, skips join/like
+                        # Auto-TTS on -> enqueues chat, completed gift, follow, share; skips join/like
                         window.chat_tts_checkbox.setChecked(True)
                         window.chat_tts_volume_slider.setValue(75)
                         chat_msg2 = ChatMessage("m5", "u1", "Alice", "alice", "Hi again", 1700000000, "r1")
-                        window.on_chat_messages((window._chat_generation, [chat_msg2, gift_msg, join_msg, like_msg]))
+                        follow_msg = SocialMessage("m6", "u5", "Eve", "eve", 1700000000, "r1", 1)
+                        share_msg = SocialMessage("m7", "u6", "Frank", "frank", 1700000000, "r1", 3)
+                        window.on_chat_messages((window._chat_generation, [chat_msg2, gift_msg, follow_msg, share_msg, join_msg, like_msg]))
 
                         spoken_calls = [call.args[0] for call in mock_enqueue.call_args_list]
                         self.assertEqual(spoken_calls, [
                             "Alice พูดว่า Hi again",
                             "Bob ส่ง Rose 3 ชิ้น",
+                            "Eve กดติดตามคุณแล้ว",
+                            "Frank ได้แชร์ LIVE",
                         ])
 
                         # Persistence check

@@ -85,6 +85,13 @@ def format_gift_tts(name: str, gift_name: str, quantity: int = 1) -> str:
     return f"{clean_name} ส่ง {clean_gift}"
 
 
+def format_social_tts(name: str, action: int = 1) -> str:
+    clean_name = clean_tts_text(name) or "ผู้ชม"
+    if int(action or 1) == 3:
+        return f"{clean_name} ได้แชร์ LIVE"
+    return f"{clean_name} กดติดตามคุณแล้ว"
+
+
 def _remove_file_quietly(path: str) -> None:
     if not path:
         return

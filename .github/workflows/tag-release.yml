@@ -10,26 +10,13 @@ permissions:
 
 jobs:
   publish-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          fetch-depth: 0
-
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" \
-              --draft=false \
-              --latest \
-              --title "TikTok Stream Key Generator $TAG"
-          else
-            gh release create "$TAG" \
-              --title "TikTok Stream Key Generator $TAG" \
-              --generate-notes \
-              --latest
-          fi
+          tag_name: ${{ github.ref_name }}
+          name: TikTok Stream Key Generator ${{ github.ref_name }}
+          generate_release_notes: true
+          draft: false
+          make_latest: true

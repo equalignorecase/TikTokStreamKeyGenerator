@@ -124,7 +124,7 @@ from Libs.live_chat import (
     RoomStatsMessage,
     SocialMessage,
 )
-from Libs.chat_tts import GoogleChatTTS, format_chat_tts, format_gift_tts, format_social_tts
+from Libs.chat_tts import GoogleChatTTS, format_chat_tts, format_gift_tts, format_like_tts, format_social_tts
 from Libs.error_reporting import OperationError, hosted_signer_failure, read_proxy_error
 from Libs.rapidapi_quota import (
     format_quota,
@@ -3263,6 +3263,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._chat_display_room = ''
         self._chat_displayed_gifts = OrderedDict()
         self._chat_displayed_message_ids = OrderedDict()
+        self._chat_tts_liked_users = set()
         self._chat_viewers = OrderedDict()
         self._submitted_appeals = set()
         self._violation_warning_dialog = None
@@ -5842,6 +5843,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.clear_chat()
             self._chat_displayed_gifts.clear()
             self._chat_displayed_message_ids.clear()
+            self._chat_tts_liked_users.clear()
             # Account switch: the cached dual-layout capability result no
             # longer applies to the new cookies file.
             self.dual_layout_supported = None
@@ -6597,6 +6599,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.clear_chat()
             self._chat_displayed_gifts.clear()
             self._chat_displayed_message_ids.clear()
+            self._chat_tts_liked_users.clear()
             self._chat_display_room = identity[0]
         self._chat_identity = identity
         generation = self._chat_generation
@@ -6632,6 +6635,25 @@ class StreamKeyGeneratorWindow(AccentWindow):
         if generation == self._chat_generation and self.chat_client is not None:
             self.chat_status.setText(status)
 
+    def _is_own_chat_message(self, message) -> bool:
+        own_ids = {
+            str(val).strip()
+            for val in (
+                getattr(self, 'current_anchor_id', ''),
+                getattr(self, 'account_user_id_value', ''),
+            )
+            if str(val or '').strip()
+        }
+        msg_uid = str(getattr(message, 'user_id', '') or '').strip()
+        if msg_uid and msg_uid in own_ids:
+            return True
+        account_field = getattr(self, 'account_username', None)
+        own_username = (account_field.text() if account_field is not None else '').strip().lstrip('@').lower()
+        msg_username = str(getattr(message, 'username', '') or '').strip().lstrip('@').lower()
+        if own_username and msg_username and msg_username == own_username:
+            return True
+        return False
+
     def on_chat_messages(self, result):
         generation, messages = result
         if generation != self._chat_generation or self.chat_client is None:
@@ -6658,6 +6680,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
                 stamp = datetime.now().strftime('%H:%M:%S')
             name = message.nickname or message.username or message.user_id or 'Viewer'
             clean_name = " ".join(name.split())
+            tts_enabled = (
+                getattr(self, 'chat_tts_checkbox', None) is not None
+                and self.chat_tts_checkbox.isChecked()
+                and not self._is_own_chat_message(message)
+            )
             if isinstance(message, GiftMessage):
                 if not message.completed:
                     continue
@@ -6673,7 +6700,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
                         self._chat_displayed_gifts.popitem(last=False)
                 entries.append((f'[{stamp}] 🎁 {clean_name} {" ".join(message.text.split())}', None))
                 has_comment_or_gift = True
-                if getattr(self, 'chat_tts_checkbox', None) is not None and self.chat_tts_checkbox.isChecked():
+                if tts_enabled:
                     spoken = format_gift_tts(clean_name, message.gift_name or f'Gift {message.gift_id}', message.quantity)
                     if spoken:
                         self.chat_tts.enqueue(spoken, lang='th')
@@ -6682,9 +6709,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
             elif isinstance(message, SocialMessage):
                 if message.action == 3:
                     entries.append((f'[{stamp}] 🔁 {clean_name} {tr("chat.shared", lang)}', None))
-                else:
+                elif message.action == 1:
                     entries.append((f'[{stamp}] ➕ {clean_name} {tr("chat.followed", lang)}', None))
-                if getattr(self, 'chat_tts_checkbox', None) is not None and self.chat_tts_checkbox.isChecked():
+                else:
+                    continue
+                if tts_enabled:
                     spoken = format_social_tts(clean_name, message.action)
                     if spoken:
                         self.chat_tts.enqueue(spoken, lang='th')
@@ -6692,10 +6721,21 @@ class StreamKeyGeneratorWindow(AccentWindow):
                 if message.total > 0 and hasattr(self, 'like_count_output'):
                     self.like_count_output.setText(f'{message.total:,}')
                 entries.append((f'[{stamp}] ❤️ {clean_name} {tr("chat.liked", lang, count=message.count)}', None))
+                if tts_enabled:
+                    liker_key = (
+                        str(message.user_id or '').strip()
+                        or str(message.username or '').strip().lstrip('@').lower()
+                        or clean_name.lower()
+                    )
+                    if liker_key and liker_key not in self._chat_tts_liked_users:
+                        self._chat_tts_liked_users.add(liker_key)
+                        spoken = format_like_tts(clean_name)
+                        if spoken:
+                            self.chat_tts.enqueue(spoken, lang='th')
             else:
                 entries.append((f'[{stamp}] {clean_name}: {" ".join(message.text.split())}', chat_color))
                 has_comment_or_gift = True
-                if getattr(self, 'chat_tts_checkbox', None) is not None and self.chat_tts_checkbox.isChecked():
+                if tts_enabled:
                     spoken = format_chat_tts(clean_name, message.text)
                     if spoken:
                         self.chat_tts.enqueue(spoken, lang='th')

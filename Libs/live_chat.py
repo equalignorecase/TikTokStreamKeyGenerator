@@ -268,11 +268,13 @@ def decode_response(data):
                 continue
 
             if method in ('SocialMessage', 'WebcastSocialMessage'):
+                action = _integer(payload, 3)
+                if action not in (1, 3):
+                    continue
                 user = fields(_value(payload, 2))
                 uid, nick, uname = _parse_user(user)
                 if not (uid or nick or uname):
                     continue
-                action = _integer(payload, 3) or 1
                 messages.append(SocialMessage(msg_id_str, uid, nick, uname, ts, room_id, action))
                 continue
 

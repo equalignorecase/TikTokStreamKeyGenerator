@@ -23,9 +23,40 @@ _TTS_HEADERS = {
 }
 
 
+_TIKTOK_EMOTE_RE = re.compile(r"\[[a-zA-Z0-9_]{2,32}\]")
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F1E0-\U0001F1FF"  # flags
+    "\U0001F300-\U0001F5FF"  # symbols & pictographs
+    "\U0001F600-\U0001F64F"  # emoticons
+    "\U0001F680-\U0001F6FF"  # transport & map symbols
+    "\U0001F700-\U0001F77F"  # alchemical symbols
+    "\U0001F780-\U0001F7FF"  # geometric shapes extended
+    "\U0001F800-\U0001F8FF"  # supplemental arrows-C
+    "\U0001F900-\U0001F9FF"  # supplemental symbols & pictographs
+    "\U0001FA00-\U0001FAFF"  # chess & symbols extended-A
+    "\U00002600-\U000027BF"  # misc symbols & dingbats
+    "\U00002300-\U000023FF"  # misc technical
+    "\U00002B00-\U00002BFF"  # misc symbols & arrows
+    "\U0000FE0E-\U0000FE0F"  # variation selectors
+    "\U0000200D"             # zero-width joiner
+    "\U000020E3"             # combining enclosing keycap
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def strip_emojis(text: str) -> str:
+    """Remove Unicode emojis and TikTok [emote] tags so TTS reads smoothly."""
+    result = _TIKTOK_EMOTE_RE.sub(" ", str(text or ""))
+    result = _EMOJI_RE.sub(" ", result)
+    return result
+
+
 def clean_tts_text(text: str) -> str:
-    """Collapse whitespace and strip control characters."""
-    cleaned = re.sub(r"[\r\n\t]+", " ", str(text or ""))
+    """Strip emojis, collapse whitespace, and remove control characters."""
+    cleaned = strip_emojis(text)
+    cleaned = re.sub(r"[\r\n\t]+", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
@@ -90,6 +121,11 @@ def format_social_tts(name: str, action: int = 1) -> str:
     if int(action or 1) == 3:
         return f"{clean_name} ได้แชร์ LIVE"
     return f"{clean_name} กดติดตามคุณแล้ว"
+
+
+def format_like_tts(name: str) -> str:
+    clean_name = clean_tts_text(name) or "ผู้ชม"
+    return f"{clean_name} กดไลก์แล้ว"
 
 
 def _remove_file_quietly(path: str) -> None:
